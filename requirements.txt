@@ -1,0 +1,7 @@
+﻿httpx[http2]
+typer
+rich
+beautifulsoup4
+lxml
+pyyaml
+loguru
