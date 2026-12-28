@@ -1,10 +1,8 @@
-import asyncio, json
 from rich.console import Console
 from rich.panel import Panel
 from rich.prompt import Prompt, Confirm
-from rich.table import Table
 from sqmapx.core.scanner import Scanner
-from sqmapx.core.reporter import write_html_report
+from sqmapx.core.reporter import render_results, save_report
 from sqmapx.utils.logger import setup_logger
 
 console = Console()
@@ -19,6 +17,7 @@ MENU = """[bold cyan]SQMAPX Interactive Mode[/bold cyan]
   [green]6[/green]  Show current auth / headers
   [green]7[/green]  Exit
 """
+
 
 class InteractiveMode:
     def __init__(self):
@@ -42,7 +41,7 @@ class InteractiveMode:
         console.print("  [green]4[/green] ssrf")
         console.print("  [green]5[/green] path")
         console.print("  [green]6[/green] all (sqli+xss+cmd+ssrf+path)")
-        choice = Prompt.ask("Choose", choices=["1","2","3","4","5","6"], default="6")
+        choice = Prompt.ask("Choose", choices=["1", "2", "3", "4", "5", "6"], default="6")
         mapping = {
             "1": ["sqli"],
             "2": ["xss"],
@@ -66,71 +65,8 @@ class InteractiveMode:
         (findings, extracted, xss_findings, cmd_findings,
          ssrf_findings, path_findings) = await scanner.run()
 
-        if not (findings or xss_findings or cmd_findings or ssrf_findings or path_findings):
-            console.print("[bold red]No findings.[/]")
-        else:
-            if findings:
-                t = Table(title="SQLi Findings", show_lines=True)
-                for col in ("Param", "Type", "DB", "Payload", "Detail"):
-                    t.add_column(col)
-                for f in findings:
-                    t.add_row(
-                        f.get("param", ""), f.get("type", ""), f.get("db", "-"),
-                        f["payload"][:40],
-                        str({k: round(v, 3) if isinstance(v, float) else v
-                             for k, v in f.items()
-                             if k not in ("param", "type", "db", "payload")})
-                    )
-                console.print(t)
-            if xss_findings:
-                xt = Table(title="XSS Findings", show_lines=True)
-                for col in ("Param", "Type", "Context", "Payload"):
-                    xt.add_column(col)
-                for f in xss_findings:
-                    xt.add_row(f["param"], f["type"], f.get("context", "-"), f["payload"][:50])
-                console.print(xt)
-            if cmd_findings:
-                ct = Table(title="Command Injection Findings", show_lines=True)
-                for col in ("Param", "Type", "Detection", "Payload", "Detail"):
-                    ct.add_column(col)
-                for f in cmd_findings:
-                    detail = f.get("marker") or (f"delay={f.get('delay')}s" if f.get("delay") else "-")
-                    ct.add_row(f["param"], f["type"], f.get("detection", "-"), f["payload"][:40], str(detail))
-                console.print(ct)
-            if ssrf_findings:
-                st = Table(title="SSRF Findings", show_lines=True)
-                for col in ("Param", "Type", "Detection", "Payload", "Detail"):
-                    st.add_column(col)
-                for f in ssrf_findings:
-                    detail = f.get("marker") or (f"delay={f.get('delay')}s" if f.get("delay") else "-")
-                    st.add_row(f["param"], f["type"], f.get("detection", "-"), f["payload"][:40], str(detail))
-                console.print(st)
-            if path_findings:
-                pt = Table(title="Path Traversal Findings", show_lines=True)
-                for col in ("Param", "Type", "File", "Payload", "Marker"):
-                    pt.add_column(col)
-                for f in path_findings:
-                    pt.add_row(f["param"], f["type"], f.get("file", "-"), f["payload"][:50], str(f.get("marker", "-")))
-                console.print(pt)
-
-        if extracted:
-            console.rule("[bold green]Extracted")
-            for line in extracted:
-                console.print(f"  [green]{line}")
-
-        if output:
-            all_findings = findings + xss_findings + cmd_findings + ssrf_findings + path_findings
-            if output.lower().endswith(".html"):
-                write_html_report(output, url, all_findings, extracted)
-                console.print(f"[green]HTML report -> {output}")
-            else:
-                with open(output, "w") as f:
-                    json.dump({
-                        "sqli": findings, "xss": xss_findings,
-                        "cmd": cmd_findings, "ssrf": ssrf_findings,
-                        "path": path_findings, "extracted": extracted
-                    }, f, indent=2)
-                console.print(f"[green]JSON saved -> {output}")
+        render_results(console, findings, extracted, xss_findings, cmd_findings, ssrf_findings, path_findings)
+        save_report(console, output, url, findings, extracted, xss_findings, cmd_findings, ssrf_findings, path_findings)
 
     def _ask_extract(self):
         console.print("\n[bold]Extract options:[/]")
@@ -141,9 +77,11 @@ class InteractiveMode:
         console.print("  [green]4[/green] tables")
         console.print("  [green]5[/green] columns (needs table)")
         console.print("  [green]6[/green] data (needs table + column)")
-        choice = Prompt.ask("Choose", choices=["0","1","2","3","4","5","6"], default="0")
-        mapping = {"0": None, "1": "version", "2": "user", "3": "dbs",
-                   "4": "tables", "5": "columns", "6": "data"}
+        choice = Prompt.ask("Choose", choices=["0", "1", "2", "3", "4", "5", "6"], default="0")
+        mapping = {
+            "0": None, "1": "version", "2": "user", "3": "dbs",
+            "4": "tables", "5": "columns", "6": "data",
+        }
         extract = mapping[choice]
         table = column = None
         if extract in ("columns", "data"):
@@ -156,7 +94,7 @@ class InteractiveMode:
         console.rule("[bold cyan]SQMAPX — Interactive Mode[/bold cyan]")
         while True:
             console.print(MENU)
-            choice = Prompt.ask("Select", choices=["1","2","3","4","5","6","7"], default="1")
+            choice = Prompt.ask("Select", choices=["1", "2", "3", "4", "5", "6", "7"], default="1")
 
             if choice == "7":
                 console.print("[yellow]Bye.[/]")
@@ -185,8 +123,7 @@ class InteractiveMode:
                 self.scan_types = self._ask_scan_types()
                 extract, table, column = self._ask_extract()
                 out = self._ask_output()
-                time_based = Confirm.ask("Use time-based extraction (slow)?", default=False) \
-                    if extract else False
+                time_based = Confirm.ask("Use time-based extraction (slow)?", default=False) if extract else False
                 await self._run_scanner(url, extract, table, column, False, time_based, out)
 
             elif choice == "2":
@@ -195,8 +132,7 @@ class InteractiveMode:
                 self.scan_types = self._ask_scan_types()
                 extract, table, column = self._ask_extract()
                 out = self._ask_output()
-                time_based = Confirm.ask("Use time-based extraction (slow)?", default=False) \
-                    if extract else False
+                time_based = Confirm.ask("Use time-based extraction (slow)?", default=False) if extract else False
                 await self._run_scanner(url, extract, table, column, True, time_based, out)
 
             elif choice == "3":
