@@ -139,4 +139,6 @@ if __name__ == "__main__":
     with open(os.path.join(BASE_DIR, "secret.txt"), "w") as f:
         f.write("root:x:0:0:root:/root:/bin/bash\n")
     init_db()
-    app.run(host="127.0.0.1", port=8000, debug=False)
+    host = os.environ.get("LAB_HOST", "127.0.0.1")
+    port = int(os.environ.get("LAB_PORT", "8000"))
+    app.run(host=host, port=port, debug=False)

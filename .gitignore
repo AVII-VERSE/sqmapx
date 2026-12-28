@@ -31,6 +31,7 @@ desktop.ini
 secret.txt
 
 # Generated scan reports & local test artifacts
+output/
 report.html
 report.json
 report_*.json

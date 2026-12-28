@@ -1,0 +1,33 @@
+services:
+  lab:
+    build: .
+    command: ["python", "test_target.py"]
+    environment:
+      LAB_HOST: "0.0.0.0"
+      LAB_PORT: "8000"
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 10
+
+  scanner:
+    build: .
+    depends_on:
+      lab:
+        condition: service_healthy
+    volumes:
+      - ./output:/app/output
+    command:
+      [
+        "python",
+        "main.py",
+        "http://lab:8000/",
+        "--crawl",
+        "--scan",
+        "sqli,xss,cmd,ssrf,path",
+        "-o",
+        "/app/output/report.html",
+      ]
