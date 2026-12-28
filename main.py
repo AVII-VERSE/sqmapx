@@ -7,7 +7,7 @@ from sqmapx.core.interactive import InteractiveMode
 from sqmapx.utils.logger import setup_logger
 
 app = typer.Typer(help="SQMAPX - Advanced Vulnerability Scanner")
-console = Console()
+console = Console(emoji=False)
 
 
 @app.command()

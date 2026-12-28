@@ -5,7 +5,7 @@ from sqmapx.core.scanner import Scanner
 from sqmapx.core.reporter import render_results, save_report
 from sqmapx.utils.logger import setup_logger
 
-console = Console()
+console = Console(emoji=False)
 
 MENU = """[bold cyan]SQMAPX Interactive Mode[/bold cyan]
 
