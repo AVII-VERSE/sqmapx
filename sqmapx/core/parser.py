@@ -1,12 +1,13 @@
 from bs4 import BeautifulSoup
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, urljoin
 from typing import List, Dict
 
-def extract_forms(html: str, base_url: str) -> List[Dict]:
+
+def extract_forms(html: str, base_url: str, default_value: str = "test") -> List[Dict]:
     soup = BeautifulSoup(html, "lxml")
     forms = []
     for f in soup.find_all("form"):
-        action = f.get("action") or base_url
+        action = urljoin(base_url, f.get("action") or base_url)
         method = (f.get("method") or "GET").upper()
         params = {}
         for inp in f.find_all(["input", "textarea", "select"]):
@@ -17,9 +18,11 @@ def extract_forms(html: str, base_url: str) -> List[Dict]:
                 opt = inp.find("option")
                 params[name] = opt.get("value", "") if opt else ""
             else:
-                params[name] = inp.get("value") or "test"
-        forms.append({"action": action, "method": method, "params": params})
+                params[name] = inp.get("value") or default_value
+        if params:
+            forms.append({"action": action, "method": method, "params": params})
     return forms
+
 
 def extract_query_params(url: str) -> Dict[str, str]:
     q = parse_qs(urlparse(url).query, keep_blank_values=True)

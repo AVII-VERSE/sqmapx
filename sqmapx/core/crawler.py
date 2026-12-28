@@ -1,12 +1,14 @@
 from urllib.parse import urljoin, urlparse, urldefrag
 from bs4 import BeautifulSoup
 from typing import List, Set
-from sqmapx.utils.logger import setup_logger
+from loguru import logger as log
+from sqmapx.core.parser import extract_forms
 
-log = setup_logger()
+SKIP_EXT = (
+    ".jpg", ".jpeg", ".png", ".gif", ".pdf", ".css", ".js",
+    ".woff", ".woff2", ".ttf", ".ico", ".svg", ".zip", ".rar",
+)
 
-SKIP_EXT = (".jpg", ".jpeg", ".png", ".gif", ".pdf", ".css", ".js",
-            ".woff", ".woff2", ".ttf", ".ico", ".svg", ".zip", ".rar")
 
 class Crawler:
     def __init__(self, requester, start_url: str, max_pages: int = 30,
@@ -44,32 +46,16 @@ class Crawler:
                 continue
             soup = BeautifulSoup(r["text"], "lxml")
 
-            # Collect links
             for a in soup.find_all("a", href=True):
                 href = urldefrag(urljoin(url, a["href"]))[0]
-                if self._ok(href) and href not in self.visited:
+                if self._ok(href):
                     self.visited.add(href)
                     queue.append(href)
                     if "?" in href:
                         self.urls.append(href)
 
-            # Collect forms with their action + params
-            for f in soup.find_all("form"):
-                action = urljoin(url, f.get("action") or url)
-                method = (f.get("method") or "GET").upper()
-                params = {}
-                for inp in f.find_all(["input", "textarea", "select"]):
-                    name = inp.get("name")
-                    if not name:
-                        continue
-                    if inp.name == "select":
-                        opt = inp.find("option")
-                        params[name] = opt.get("value", "") if opt else ""
-                    else:
-                        params[name] = inp.get("value") or "1"
-                if params:
-                    self.forms.append({"action": action, "method": method,
-                                       "params": params})
+            for form in extract_forms(r["text"], url, default_value="1"):
+                self.forms.append(form)
 
         log.info(f"[crawl] visited {len(self.visited)}, found {len(self.urls)} URLs, {len(self.forms)} forms")
         return self.urls, self.forms

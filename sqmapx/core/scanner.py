@@ -1,7 +1,10 @@
-import asyncio, yaml
-from typing import List, Dict, Optional
+import asyncio
+from pathlib import Path
+from typing import List, Dict, Optional, Tuple
+import yaml
+from loguru import logger as log
 from sqmapx.core.requester import Requester
-from sqmapx.core.parser import extract_forms, extract_query_params
+from sqmapx.core.parser import extract_query_params
 from sqmapx.core.detector import Detector
 from sqmapx.core.extractor import Extractor
 from sqmapx.core.time_extractor import TimeExtractor
@@ -10,13 +13,14 @@ from sqmapx.core.xss_detector import XssDetector
 from sqmapx.core.cmd_detector import CmdDetector
 from sqmapx.core.ssrf_detector import SsrfDetector
 from sqmapx.core.path_detector import PathDetector
-from sqmapx.utils.logger import setup_logger
 
-log = setup_logger()
+BASE_DIR = Path(__file__).resolve().parents[1]
 
-def load_yaml(path: str) -> dict:
+
+def load_yaml(path: Path) -> dict:
     with open(path, "r", encoding="utf-8") as f:
         return yaml.safe_load(f)
+
 
 class Scanner:
     def __init__(self, target: str, verbose: bool = False,
@@ -31,8 +35,8 @@ class Scanner:
         self.crawl = crawl
         self.time_based = time_based
         self.scan_types = scan_types or ["sqli"]
-        self.cfg = load_yaml("sqmapx/config/settings.yaml")
-        self.payloads = load_yaml("sqmapx/payloads/payloads.yaml")
+        self.cfg = load_yaml(BASE_DIR / "config" / "settings.yaml")
+        self.payloads = load_yaml(BASE_DIR / "payloads" / "payloads.yaml")
         self.findings: List[Dict] = []
         self.extracted: List[str] = []
         self.xss_findings: List[Dict] = []
@@ -48,7 +52,19 @@ class Scanner:
     def set_header(self, header_tuple):
         self._custom_header = header_tuple
 
+    def _dedupe_targets(self, targets: List[Tuple[str, str, Dict[str, str]]]):
+        seen, uniq = set(), []
+        for method, url, params in targets:
+            key = (method, url, tuple(sorted(params.items())))
+            if key not in seen:
+                seen.add(key)
+                uniq.append((method, url, params))
+        return uniq
+
     async def run(self):
+        concurrency = max(1, int(self.cfg["scanner"].get("concurrency", 10)))
+        sem = asyncio.Semaphore(concurrency)
+
         async with Requester(self.cfg["http"], self.cfg["scanner"]["delay"]) as req:
             if self._cookie:
                 req.client.cookies.update(dict(
@@ -63,73 +79,76 @@ class Scanner:
             sd = SsrfDetector(req, self.cfg["scanner"])
             pd = PathDetector(req, self.cfg["scanner"])
 
-            targets = [self.target]
+            targets: List[Tuple[str, str, Dict[str, str]]] = [
+                ("GET", self.target, extract_query_params(self.target))
+            ]
             if self.crawl:
                 cr = Crawler(req, self.target)
                 urls, forms = await cr.crawl()
-                targets.extend(urls)
+                for u in urls:
+                    targets.append(("GET", u, extract_query_params(u)))
                 for f in forms:
-                    qs = "&".join(f"{k}={v}" for k, v in f["params"].items())
-                    sep = "&" if "?" in f["action"] else "?"
-                    targets.append(f"{f['action']}{sep}{qs}")
+                    targets.append((f["method"], f["action"], f["params"]))
 
-            seen, uniq = set(), []
-            for t in targets:
-                if t not in seen:
-                    seen.add(t)
-                    uniq.append(t)
-            targets = uniq
-            log.info(f"Scanning {len(targets)} target(s)")
+            targets = self._dedupe_targets(targets)
+            log.info(f"Scanning {len(targets)} target(s) (concurrency={concurrency})")
 
-            for tgt in targets:
-                qparams = extract_query_params(tgt)
-                if not qparams:
+            for method, tgt, params in targets:
+                if not params:
                     continue
-                log.info(f"[scan] {tgt}")
+                log.info(f"[scan] {method} {tgt}")
 
+                target_findings: List[Dict] = []
                 if "sqli" in self.scan_types:
-                    tasks = [self._scan_one(det, "GET", tgt, p, qparams)
-                             for p in qparams]
-                    if tasks:
-                        await asyncio.gather(*tasks)
+                    tasks = [self._scan_one(sem, det, method, tgt, p, params) for p in params]
+                    results = await asyncio.gather(*tasks)
+                    for r in results:
+                        target_findings.extend(r)
+                    self.findings.extend(target_findings)
 
                 if "xss" in self.scan_types:
-                    for p in qparams:
-                        res = await xd.scan("GET", tgt, p, qparams)
+                    for p in params:
+                        res = await xd.scan(method, tgt, p, params)
                         if res:
                             self.xss_findings.extend(res)
 
                 if "cmd" in self.scan_types:
-                    for p in qparams:
-                        res = await cd.scan("GET", tgt, p, qparams)
+                    for p in params:
+                        res = await cd.scan(method, tgt, p, params)
                         if res:
                             self.cmd_findings.extend(res)
 
                 if "ssrf" in self.scan_types:
-                    for p in qparams:
-                        res = await sd.scan("GET", tgt, p, qparams)
+                    for p in params:
+                        res = await sd.scan(method, tgt, p, params)
                         if res:
                             self.ssrf_findings.extend(res)
 
                 if "path" in self.scan_types:
-                    for p in qparams:
-                        res = await pd.scan("GET", tgt, p, qparams)
+                    for p in params:
+                        res = await pd.scan(method, tgt, p, params)
                         if res:
                             self.path_findings.extend(res)
 
-                if self.extract and self.findings and "sqli" in self.scan_types:
-                    vuln_param = self.findings[-1]["param"]
-                    db = self.findings[-1].get("db") or "sqlite"
-                    log.info(f"Running extract '{self.extract}' on {tgt} param={vuln_param} db={db}")
+                if self.extract and target_findings and "sqli" in self.scan_types:
+                    vuln_param = target_findings[-1]["param"]
+                    db = target_findings[-1].get("db") or "sqlite"
+                    log.info(
+                        f"Running extract '{self.extract}' on {method} {tgt} "
+                        f"param={vuln_param} db={db}"
+                    )
                     if self.time_based:
-                        ext = TimeExtractor(req, "GET", tgt, vuln_param, qparams, db, sleep_seconds=2)
+                        ext = TimeExtractor(req, method, tgt, vuln_param, params, db, sleep_seconds=2)
                     else:
-                        ext = Extractor(req, "GET", tgt, vuln_param, qparams, db, 0, 0)
-                    if await ext.calibrate():
-                        self.extracted.extend(await self._do_extract(ext))
-                        break
-                    else:
-                        log.error("Oracle unavailable — try --time for time-based")
+                        ext = Extractor(req, method, tgt, vuln_param, params, db, 0, 0)
+                    try:
+                        if await ext.calibrate():
+                            self.extracted.extend(await self._do_extract(ext))
+                            break
+                        else:
+                            log.error("Oracle unavailable — try --time for time-based")
+                    except RuntimeError as e:
+                        log.error(f"Extraction aborted: {e}")
 
         return (self.findings, self.extracted, self.xss_findings,
                 self.cmd_findings, self.ssrf_findings, self.path_findings)
@@ -168,10 +187,10 @@ class Scanner:
                 out.append(f"{self.table}[{row}].{self.column} = {v}")
         return out
 
-    async def _scan_one(self, det, method, url, param, params):
-        try:
-            res = await det.scan_param(method, url, param, params)
-            if res:
-                self.findings.extend(res)
-        except Exception as e:
-            log.error(f"Scan error on {param}: {e}")
+    async def _scan_one(self, sem, det, method, url, param, params) -> List[Dict]:
+        async with sem:
+            try:
+                return await det.scan_param(method, url, param, params) or []
+            except Exception as e:
+                log.error(f"Scan error on {param}: {e}")
+                return []
