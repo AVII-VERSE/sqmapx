@@ -1,6 +1,4 @@
-from sqmapx.utils.logger import setup_logger
-
-log = setup_logger()
+from loguru import logger as log
 
 TRAVERSAL_PREFIXES = [
     "../",
@@ -22,6 +20,7 @@ TARGET_FILES = {
     "local_secret": (["secret.txt"], ["root:x:0:0"]),
     "local_passwd_sim": (["pages/passwd_sim.txt"], ["root:x:0:0"]),
 }
+
 
 class PathDetector:
     def __init__(self, requester, cfg):
@@ -51,14 +50,15 @@ class PathDetector:
 
         for depth in (1, 2, 3, 5):
             for prefix in TRAVERSAL_PREFIXES:
-                for name, (paths, markers) in TARGET_FILES.items():
+                for _name, (paths, markers) in TARGET_FILES.items():
                     for target in paths:
                         trail = prefix * depth + target
                         r = await self._send(method, url, param, trail, params)
                         if not r:
                             continue
+                        scrubbed = r["text"].replace(trail, "")
                         for marker in markers:
-                            if marker in r["text"] and marker not in base_text:
+                            if marker in scrubbed and marker not in base_text:
                                 findings.append({
                                     "param": param,
                                     "type": "path-traversal",
@@ -69,6 +69,8 @@ class PathDetector:
                                     "url": url,
                                     "method": method,
                                 })
-                                log.success(f"[path-traversal] param={param} file={target} marker={marker}")
+                                log.success(
+                                    f"[path-traversal] param={param} file={target} marker={marker}"
+                                )
                                 return findings
         return findings

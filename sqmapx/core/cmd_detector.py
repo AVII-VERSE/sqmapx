@@ -1,9 +1,7 @@
 import re
-from sqmapx.utils.logger import setup_logger
+from loguru import logger as log
 
-log = setup_logger()
-
-# Timing-based payloads (sab 2 second sleep karte hain)
+# Timing-based payloads (target ~2s+ delay)
 TIME_PAYLOADS = [
     "; sleep 2",
     "| sleep 2",
@@ -12,22 +10,32 @@ TIME_PAYLOADS = [
     "& sleep 2 &",
     "$(sleep 2)",
     "`sleep 2`",
-    "; ping -c 2 127.0.0.1",
-    "| ping -n 2 127.0.0.1",
+    "; ping -c 3 127.0.0.1",
+    "| ping -n 3 127.0.0.1",
     "; timeout 2",
-    "; wait 2",
 ]
 
-# Output-based payloads (command ka output response me aata hai)
+# Output-based payloads (unique echo markers first to minimize false positives)
 OUTPUT_PAYLOADS = [
-    ("; id", ["uid=", "gid="]),
-    ("| id", ["uid=", "gid="]),
-    ("&& id", ["uid=", "gid="]),
-    ("; whoami", ["root", "www-data", "apache", "nginx", "user"]),
     ("; echo CMDINJ_TEST", ["CMDINJ_TEST"]),
     ("| echo CMDINJ_TEST", ["CMDINJ_TEST"]),
     ("$(echo CMDINJ_TEST)", ["CMDINJ_TEST"]),
+    ("; id", ["uid=", "gid="]),
+    ("| id", ["uid=", "gid="]),
+    ("&& id", ["uid=", "gid="]),
+    ("; whoami", ["www-data", "nt authority\\system", "root", "apache", "nginx"]),
 ]
+
+
+def _marker_matched(marker: str, text: str, base_text: str, payload: str) -> bool:
+    """Match marker against response text while ignoring echoed payload and baseline."""
+    if marker in base_text:
+        return False
+    scrubbed = text.replace(payload, "")
+    if re.fullmatch(r"[a-zA-Z0-9_-]+", marker):
+        return bool(re.search(rf"\b{re.escape(marker)}\b", scrubbed))
+    return marker in scrubbed
+
 
 class CmdDetector:
     def __init__(self, requester, cfg):
@@ -55,6 +63,7 @@ class CmdDetector:
         if not baseline:
             return findings
         base_time = baseline["elapsed"]
+        base_text = baseline["text"]
 
         # 1. Output-based detection (fast, try first)
         for payload, markers in OUTPUT_PAYLOADS:
@@ -62,7 +71,7 @@ class CmdDetector:
             if not r:
                 continue
             for marker in markers:
-                if marker in r["text"]:
+                if _marker_matched(marker, r["text"], base_text, payload):
                     findings.append({
                         "param": param,
                         "type": "cmd-injection",
