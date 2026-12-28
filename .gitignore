@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+
+# IDE & editor settings
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Environment & secrets
+.env
+.env.*
+secret.txt
+
+# Generated scan reports & local test artifacts
+report.html
+report.json
+report_*.json
+report_*.html
+*.db
+*.sqlite
+*.sqlite3
+pages/
+
+# Logs
+*.log
